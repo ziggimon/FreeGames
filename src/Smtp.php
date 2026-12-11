@@ -15,30 +15,69 @@ final class Smtp
     {
     }
 
-    /** @param string[] $to */
-    public function send(array $to, string $subject, string $html, string $text): void
+    /**
+     * Send one separate message per recipient over a single connection, so
+     * nobody sees anyone else's address (each copy's To: is just that person).
+     *
+     * @param string[] $to
+     * @return string[] recipients that failed (empty = all delivered to the SMTP server)
+     * @throws RuntimeException if the connection fails or every recipient fails
+     */
+    public function send(array $to, string $subject, string $html, string $text): array
     {
+        $to = array_values(array_unique(array_filter(array_map('trim', $to))));
+        if (!$to) {
+            throw new RuntimeException('No recipients configured (mail.to is empty)');
+        }
         $from = $this->cfg['from'];
         $fromName = $this->cfg['from_name'] ?? '';
+        $sent = $failed = [];
         $this->connect();
         try {
-            $this->cmd('MAIL FROM:<' . $from . '>', [250]);
-            foreach ($to as $rcpt) {
-                $this->cmd('RCPT TO:<' . $rcpt . '>', [250, 251]);
+            foreach ($to as $i => $rcpt) {
+                try {
+                    $this->cmd('MAIL FROM:<' . $from . '>', [250]);
+                    $this->cmd('RCPT TO:<' . $rcpt . '>', [250, 251]);
+                    $this->cmd('DATA', [354]);
+                    $msg = $this->buildMessage($from, $fromName, $rcpt, $subject, $html, $text);
+                    // Dot-stuffing + terminator
+                    $msg = preg_replace('/^\./m', '..', $msg);
+                    fwrite($this->sock, $msg . "\r\n.\r\n");
+                    $this->expect([250]);
+                    $sent[] = $rcpt;
+                } catch (RuntimeException $e) {
+                    // A rejected address shouldn't stop the others: reset and go on.
+                    $failed[$rcpt] = $e->getMessage();
+                    try {
+                        $this->cmd('RSET', [250]);
+                    } catch (RuntimeException) {
+                        // Connection is gone; nobody after this one can be sent.
+                        foreach (array_slice($to, $i + 1) as $rest) {
+                            $failed[$rest] = 'not sent, connection lost';
+                        }
+                        break;
+                    }
+                }
             }
-            $this->cmd('DATA', [354]);
-            $msg = $this->buildMessage($from, $fromName, $to, $subject, $html, $text);
-            // Dot-stuffing + terminator
-            $msg = preg_replace('/^\./m', '..', $msg);
-            fwrite($this->sock, $msg . "\r\n.\r\n");
-            $this->expect([250]);
-            $this->cmd('QUIT', [221]);
+            try {
+                $this->cmd('QUIT', [221]);
+            } catch (RuntimeException) {
+                // Messages already accepted; a failed QUIT doesn't matter.
+            }
         } finally {
             if ($this->sock) {
                 fclose($this->sock);
                 $this->sock = null;
             }
         }
+        if (!$sent) {
+            throw new RuntimeException('SMTP rejected every recipient: ' . implode('; ', array_map(
+                static fn($a, $m) => "$a — $m", array_keys($failed), $failed)));
+        }
+        foreach ($failed as $addr => $why) {
+            $this->log[] = "!! $addr not sent: $why";
+        }
+        return array_keys($failed);
     }
 
     public function log(): array
@@ -105,7 +144,7 @@ final class Smtp
         return $resp;
     }
 
-    private function buildMessage(string $from, string $fromName, array $to, string $subject, string $html, string $text): string
+    private function buildMessage(string $from, string $fromName, string $to, string $subject, string $html, string $text): string
     {
         $boundary = 'b' . bin2hex(random_bytes(12));
         $domain = substr(strrchr($from, '@') ?: '@localhost', 1);
@@ -113,7 +152,7 @@ final class Smtp
             'Date: ' . date(DATE_RFC2822),
             'Message-ID: <' . bin2hex(random_bytes(16)) . '@' . $domain . '>',
             'From: ' . ($fromName !== '' ? $this->encodeHeader($fromName) . ' ' : '') . '<' . $from . '>',
-            'To: ' . implode(', ', array_map(static fn($a) => '<' . $a . '>', $to)),
+            'To: <' . $to . '>',
             'Subject: ' . $this->encodeHeader($subject),
             'MIME-Version: 1.0',
             'Content-Type: multipart/alternative; boundary="' . $boundary . '"',

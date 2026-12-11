@@ -43,8 +43,11 @@ return [
         'password'   => '',                // <-- mailbox password
         'from'       => 'freegames@cxx.dk',// must be a mailbox/alias on the Simply.com account
         'from_name'  => 'Free Loot',
+        // Recipients. Each person gets their own separate copy, so nobody
+        // sees anyone else's address. Add as many lines as you like.
         'to'         => [
-            'you@cxx.dk',                  // <-- one or more recipients
+            'you@cxx.dk',                  // <-- replace with your address
+            // 'friend@example.com',
         ],
     ],
 ];

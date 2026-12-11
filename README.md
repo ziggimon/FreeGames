@@ -91,6 +91,9 @@ The DB password goes under `'db' => ['pass']`. The file sits outside the web roo
 - **Email triggers:** a game that's newly live, or newly announced as upcoming. Each game
   is emailed at most twice (once announced, once live). If both happen in the same
   run, they go in one email.
+- **Several recipients:** list them all under `mail.to`. Each person gets a separate
+  copy addressed only to them, so nobody sees the other addresses. If one address
+  is rejected, the rest are still sent and the log names the one that failed.
 - **History:** Epic's feed only has the current and upcoming games, so the past is
   pre-filled from `data/seed.json`. From the first cron run onward, everything is
   recorded with full details (store link, price, artwork). Seed entries link to an

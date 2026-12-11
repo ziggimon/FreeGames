@@ -4,6 +4,10 @@
 # same evening. Running more often is harmless: an email only goes out when
 # something new appears.
 SHELL=/bin/sh
+# cron changes into the user's home folder before running the job. nginx's home
+# (/var/lib/nginx) often doesn't exist, which aborts the job silently, so use
+# the app folder instead.
+HOME=/var/www/freegames.cxx.dk
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 5 18 * * * nginx php /var/www/freegames.cxx.dk/bin/check.php >> /var/log/freeloot.log 2>&1

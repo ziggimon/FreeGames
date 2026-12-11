@@ -61,16 +61,19 @@ try {
     $newLive = array_keys(array_filter($live, static fn($r) => $r['notified_live_at'] === null));
     $newUp = array_keys(array_filter($upcoming, static fn($r) => $r['notified_upcoming_at'] === null));
 
+    // Log lines are in the configured timezone; the DB stays in UTC.
+    $t = static fn(?string $utc) => View::local($utc)?->format('Y-m-d H:i T') ?? '?';
     printf("[%s] Epic feed: %d free (%d live, %d upcoming) · new live %d · new upcoming %d · pruned %d\n",
-        $nowUtc, count($found), count($live), count($upcoming), count($newLive), count($newUp), $pruned);
+        View::local($nowUtc)->format('Y-m-d H:i:s T'), count($found), count($live), count($upcoming), count($newLive), count($newUp), $pruned);
     foreach ($live as $r) {
-        echo '  LIVE      ' . $r['title'] . ' (until ' . $r['end_at'] . " UTC)\n";
+        echo '  LIVE      ' . $r['title'] . ' (until ' . $t($r['end_at']) . ")\n";
     }
     foreach ($upcoming as $r) {
-        echo '  UPCOMING  ' . $r['title'] . ' (from ' . $r['start_at'] . " UTC)\n";
+        echo '  UPCOMING  ' . $r['title'] . ' (from ' . $t($r['start_at']) . ")\n";
     }
 
     $mailed = false;
+    $failedTo = [];
     $newIds = array_map('intval', array_merge($newLive, $newUp));
 
     if ($preview !== null) {
@@ -84,7 +87,7 @@ try {
             $mail = EmailRenderer::render(array_values($live), array_values($upcoming), $newIds, $cfg['site_url']);
             $smtp = new Smtp($cfg['mail']);
             try {
-                $smtp->send((array) $cfg['mail']['to'], $mail['subject'], $mail['html'], $mail['text']);
+                $failedTo = $smtp->send((array) $cfg['mail']['to'], $mail['subject'], $mail['html'], $mail['text']);
             } finally {
                 if ($verbose) {
                     echo implode("\n", $smtp->log()), "\n";
@@ -94,13 +97,21 @@ try {
             // A game we announced as "live" never needs an "upcoming" mail afterwards.
             $repo->markNotified(array_keys($live), 'notified_live_at', $nowUtc);
             $repo->markNotified(array_merge(array_keys($live), array_keys($upcoming)), 'notified_upcoming_at', $nowUtc);
-            echo "Email sent: {$mail['subject']}\n";
+            $sentTo = count(array_unique(array_filter(array_map('trim', (array) $cfg['mail']['to'])))) - count($failedTo);
+            echo "Email sent to $sentTo recipient(s): {$mail['subject']}\n";
+            if ($failedTo) {
+                echo 'WARNING: not delivered to ' . implode(', ', $failedTo) . " (run with -v for the SMTP log)\n";
+            }
         }
     }
 
-    $repo->logRun(true, count($found), count($newLive), count($newUp), $mailed, $pruned ? "pruned $pruned" : null);
+    $notes = array_filter([
+        $pruned ? "pruned $pruned" : null,
+        !empty($failedTo) ? 'mail failed for ' . implode(', ', $failedTo) : null,
+    ]);
+    $repo->logRun(true, count($found), count($newLive), count($newUp), $mailed, $notes ? implode('; ', $notes) : null);
 } catch (Throwable $e) {
-    fwrite(STDERR, '[' . gmdate('c') . '] ERROR: ' . $e->getMessage() . "\n");
+    fwrite(STDERR, '[' . (new DateTimeImmutable('now', app_tz()))->format('Y-m-d H:i:s T') . '] ERROR: ' . $e->getMessage() . "\n");
     try {
         $repo?->logRun(false, 0, 0, 0, false, $e->getMessage());
     } catch (Throwable) {
